@@ -195,15 +195,7 @@ func VerifyCanonical(value interface{}, publicKeyB64 string, signatureB64 string
 	if err != nil {
 		return false
 	}
-	publicKey, err := UB64(publicKeyB64)
-	if err != nil {
-		return false
-	}
-	signature, err := UB64(signatureB64)
-	if err != nil {
-		return false
-	}
-	return ed25519.Verify(ed25519.PublicKey(publicKey), []byte(canonical), signature)
+	return verifyEd25519(publicKeyB64, signatureB64, []byte(canonical))
 }
 
 func SignSecretBody(secret *domain.SecretBody, identity domain.LocalIdentityRecord) error {
@@ -233,15 +225,7 @@ func VerifySecretBody(secret domain.SecretBody, publicKeyB64 string, signatureB6
 	if err != nil {
 		return false
 	}
-	publicKey, err := UB64(publicKeyB64)
-	if err != nil {
-		return false
-	}
-	signature, err := UB64(signatureB64)
-	if err != nil {
-		return false
-	}
-	return ed25519.Verify(ed25519.PublicKey(publicKey), encoded, signature)
+	return verifyEd25519(publicKeyB64, signatureB64, encoded)
 }
 
 func NewEnvironmentKey(projectID string, envName string, identity domain.LocalIdentityRecord, device domain.DeviceRecord) (domain.EnvironmentKeyRecord, domain.AccessGrantRecord, []byte, error) {
@@ -439,15 +423,19 @@ func SignEnvelope(envelope domain.EnvelopeJSON, identity domain.LocalIdentityRec
 }
 
 func VerifyEnvelope(envelope domain.EnvelopeJSON, senderPublicKeyB64 string) bool {
-	publicKey, err := UB64(senderPublicKeyB64)
+	return verifyEd25519(senderPublicKeyB64, envelope.SignatureB64, []byte(envelopeSignaturePayload(envelope)))
+}
+
+func verifyEd25519(publicKeyB64 string, signatureB64 string, message []byte) bool {
+	publicKey, err := UB64(publicKeyB64)
+	if err != nil || len(publicKey) != ed25519.PublicKeySize {
+		return false
+	}
+	signature, err := UB64(signatureB64)
 	if err != nil {
 		return false
 	}
-	signature, err := UB64(envelope.SignatureB64)
-	if err != nil {
-		return false
-	}
-	return ed25519.Verify(ed25519.PublicKey(publicKey), []byte(envelopeSignaturePayload(envelope)), signature)
+	return ed25519.Verify(ed25519.PublicKey(publicKey), message, signature)
 }
 
 func envelopeSignaturePayload(envelope domain.EnvelopeJSON) string {
@@ -487,6 +475,9 @@ func DecryptXChaCha(key []byte, payload domain.EncryptedPayload, aad []byte) ([]
 	nonce, err := UB64(payload.NonceB64)
 	if err != nil {
 		return nil, err
+	}
+	if len(nonce) != xChaChaNonceSize {
+		return nil, fmt.Errorf("invalid XChaCha20-Poly1305 nonce length: got %d, want %d", len(nonce), xChaChaNonceSize)
 	}
 	ciphertext, err := UB64(payload.CiphertextB64)
 	if err != nil {

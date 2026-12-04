@@ -13,8 +13,9 @@ substitute for an external audit.
 
 ## Trust Boundaries
 
-- Local machine boundary: private device identities live outside the repository
-  in the platform secret store when available, or in restrictive local files.
+- The local machine holds private identities outside the repository. The CLI
+  defaults to Windows Credential Manager on Windows and restrictive local
+  files on macOS and Linux, with legacy Keychain reads on macOS.
 - Repository boundary: `.ghostable/` records are intended to be committed and
   reviewed, but repository writers can propose policy, device, grant, and value
   changes.
@@ -74,8 +75,48 @@ Ghostable is not designed to fully resist:
   debugging workflows.
 - Repository metadata is intentionally public to collaborators and can leak
   names, environments, device labels, change reasons, annotations, and timing.
+  Current value records also expose plaintext byte length and a keyed tag.
+  Equal tags under the same environment key epoch reveal repeated plaintext.
 - Security depends on prompt revocation and key rotation after device or token
   compromise.
+
+### Persistent repository history
+
+A passive reader can keep copies of encrypted values, encrypted environment
+keys, device public keys, and access grants from Git history, forks, or backups.
+An access grant wraps the key used to unwrap the environment key. Ephemeral
+X25519 protects that exchange under today's classical assumptions, but a
+cryptographically relevant quantum computer could recover its shared secret
+from the recorded public inputs. That would put the corresponding historical
+values at risk even with XChaCha20-Poly1305 intact. This is a future threat
+scenario. The current construction relies on the classical security of X25519.
+
+Ed25519 also depends on a classical discrete-logarithm assumption. A future
+ability to forge a legacy signature would weaken trust in records that have no
+independently trusted historical checkpoint. Record timestamps are claims
+made by the signer. A trusted checkpoint must bind the historical record bytes
+or a reviewed snapshot to the migration boundary.
+
+Key rotation can protect later values under fresh keys. Earlier copies remain
+subject to the security of the original keys and grants. If a retained copy
+could expose a credential that still grants access, rotate or revoke it at its
+issuer and store a replacement under the new keys.
+
+### Migration and rollback assumptions
+
+The current policy reader checks signatures and compares policy versions with
+the trusted version available to the identity. Automation credentials carry a
+version at issuance and do not persist newly observed versions. A valid
+signature proves who signed a snapshot under the relevant key assumptions.
+Freshness requires evidence outside the checkout.
+
+Design future migrations around a signed project security floor, an
+authenticated checkpoint, and a locally persisted minimum state. A fresh
+clone, reinstalled device, or ephemeral CI runner needs a trusted checkpoint
+or credential provisioned through an independently trusted channel. An offline
+client that sees only a stale clone and has no such anchor cannot determine
+that a newer state exists. Review and enforce the accepted format on every
+shared branch and workflow that can publish Ghostable state.
 
 ## Review Cadence
 

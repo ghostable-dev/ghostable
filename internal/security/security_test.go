@@ -38,6 +38,10 @@ type securityVectors struct {
 		Canonical    string `json:"canonical"`
 		SignatureB64 string `json:"signatureB64"`
 	} `json:"ed25519CanonicalSignature"`
+	MalformedMaterial struct {
+		ShortEd25519PublicKeyB64 string `json:"shortEd25519PublicKeyB64"`
+		ShortXChaChaNonceB64     string `json:"shortXChaChaNonceB64"`
+	} `json:"malformedMaterial"`
 }
 
 func TestSecurityTestVectors(t *testing.T) {
@@ -163,6 +167,58 @@ func TestDeviceIdentityBindingFailsClosed(t *testing.T) {
 	if err := VerifyDeviceRecord(tampered); err == nil || !strings.Contains(err.Error(), "encryption fingerprint") {
 		t.Fatalf("expected encryption fingerprint mismatch to fail, got %v", err)
 	}
+}
+
+func TestDecryptXChaChaRejectsMalformedNonce(t *testing.T) {
+	vectors := loadSecurityVectors(t)
+	cipher := vectors.XChaCha20Poly1305
+	plaintext, err := DecryptXChaCha(
+		mustB64(t, cipher.KeyB64),
+		domain.EncryptedPayload{
+			Alg:           CipherAlg,
+			NonceB64:      vectors.MalformedMaterial.ShortXChaChaNonceB64,
+			CiphertextB64: cipher.CiphertextB64,
+		},
+		mustB64(t, cipher.AADB64),
+	)
+	if err == nil || plaintext != nil {
+		t.Fatal("expected malformed nonce to return an error and no plaintext")
+	}
+}
+
+func TestSignatureVerifiersRejectMalformedEd25519PublicKey(t *testing.T) {
+	vectors := loadSecurityVectors(t)
+	publicKey := vectors.MalformedMaterial.ShortEd25519PublicKeyB64
+	identity, recipient := mustDeviceIdentity(t, "project-1", "Device")
+	secret := domain.SecretBody{Name: "APP_KEY"}
+	if err := SignSecretBody(&secret, identity); err != nil {
+		t.Fatal(err)
+	}
+	envelope, err := EncryptForDevice(identity, recipient.EncryptionKey.PublicKey, []byte("fixture"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("canonical record", func(t *testing.T) {
+		payload := map[string]string{
+			"schema":    "ghostable.test.v1",
+			"name":      "fixture",
+			"device_id": "dev_fixture",
+		}
+		if VerifyCanonical(payload, publicKey, vectors.Ed25519CanonicalSignature.SignatureB64) {
+			t.Fatal("expected malformed public key to fail canonical verification")
+		}
+	})
+	t.Run("secret body", func(t *testing.T) {
+		if VerifySecretBody(secret, publicKey, secret.ClientSig) {
+			t.Fatal("expected malformed public key to fail secret verification")
+		}
+	})
+	t.Run("envelope", func(t *testing.T) {
+		if VerifyEnvelope(envelope, publicKey) {
+			t.Fatal("expected malformed public key to fail envelope verification")
+		}
+	})
 }
 
 func TestEnvelopeRoundTripAndTamperCases(t *testing.T) {

@@ -1,0 +1,311 @@
+//go:build go1.27
+
+package security
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/hpke"
+	"crypto/mldsa"
+	"crypto/sha512"
+	"encoding/json"
+	"fmt"
+	"testing"
+
+	"github.com/ghostable-dev/ghostable/v3/internal/domain"
+)
+
+const benchmarkProject = "project-benchmark"
+
+func BenchmarkPQLegacyEnvelope(b *testing.B) {
+	sender, _, err := NewDeviceIdentity(benchmarkProject, "sender", "benchmark")
+	if err != nil {
+		b.Fatal(err)
+	}
+	recipient, device, err := NewDeviceIdentity(benchmarkProject, "recipient", "benchmark")
+	if err != nil {
+		b.Fatal(err)
+	}
+	dek := bytes.Repeat([]byte{0x39}, 32)
+	metadata := map[string]string{
+		"project_id":      benchmarkProject,
+		"environment":     "development",
+		"key_fingerprint": Fingerprint(dek),
+	}
+	envelope, err := EncryptForDevice(sender, device.EncryptionKey.PublicKey, dek, metadata)
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	b.Run("seal", func(b *testing.B) {
+		for b.Loop() {
+			if _, err := EncryptForDevice(sender, device.EncryptionKey.PublicKey, dek, metadata); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("open", func(b *testing.B) {
+		for b.Loop() {
+			if _, err := DecryptEnvelope(recipient, envelope); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("verify-and-open", func(b *testing.B) {
+		for b.Loop() {
+			if !VerifyEnvelope(envelope, sender.SigningPublicKeyB64) {
+				b.Fatal("legacy benchmark envelope signature did not verify")
+			}
+			if _, err := DecryptEnvelope(recipient, envelope); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}
+
+func BenchmarkPQHPKE(b *testing.B) {
+	info := []byte("benchmark-only application context")
+	aad := bytes.Repeat([]byte{0x4d}, 128)
+	dek := bytes.Repeat([]byte{0x39}, 32)
+	kdf := hpke.HKDFSHA256()
+
+	for _, candidate := range []struct {
+		name string
+		kem  hpke.KEM
+		aead hpke.AEAD
+	}{
+		{name: "MLKEM768X25519-ChaCha20Poly1305", kem: hpke.MLKEM768X25519(), aead: hpke.ChaCha20Poly1305()},
+		{name: "MLKEM768X25519-AES256GCM", kem: hpke.MLKEM768X25519(), aead: hpke.AES256GCM()},
+		{name: "MLKEM1024P384-ChaCha20Poly1305", kem: hpke.MLKEM1024P384(), aead: hpke.ChaCha20Poly1305()},
+	} {
+		b.Run(candidate.name, func(b *testing.B) {
+			aead := candidate.aead
+			recipient, err := candidate.kem.GenerateKey()
+			if err != nil {
+				b.Fatal(err)
+			}
+			publicKey := recipient.PublicKey()
+			seed, err := recipient.Bytes()
+			if err != nil {
+				b.Fatal(err)
+			}
+			encapsulation, sender, err := hpke.NewSender(publicKey, kdf, aead, info)
+			if err != nil {
+				b.Fatal(err)
+			}
+			ciphertext, err := sender.Seal(aad, dek)
+			if err != nil {
+				b.Fatal(err)
+			}
+			open := func(key hpke.PrivateKey) ([]byte, error) {
+				context, err := hpke.NewRecipient(encapsulation, key, kdf, aead, info)
+				if err != nil {
+					return nil, err
+				}
+				return context.Open(aad, ciphertext)
+			}
+			plaintext, err := open(recipient)
+			if err != nil || !bytes.Equal(plaintext, dek) {
+				b.Fatal("HPKE benchmark fixture failed to round-trip")
+			}
+
+			b.Run("generate", func(b *testing.B) {
+				for b.Loop() {
+					if _, err := candidate.kem.GenerateKey(); err != nil {
+						b.Fatal(err)
+					}
+				}
+				b.ReportMetric(float64(len(seed)), "seed_B")
+				b.ReportMetric(float64(len(publicKey.Bytes())), "pk_B")
+			})
+			b.Run("restore", func(b *testing.B) {
+				for b.Loop() {
+					if _, err := candidate.kem.NewPrivateKey(seed); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+			b.Run("seal", func(b *testing.B) {
+				for b.Loop() {
+					_, sender, err := hpke.NewSender(publicKey, kdf, aead, info)
+					if err != nil {
+						b.Fatal(err)
+					}
+					if _, err := sender.Seal(aad, dek); err != nil {
+						b.Fatal(err)
+					}
+				}
+				b.ReportMetric(float64(len(encapsulation)), "enc_B")
+				b.ReportMetric(float64(len(ciphertext)), "ct_B")
+			})
+			b.Run("open", func(b *testing.B) {
+				for b.Loop() {
+					if _, err := open(recipient); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+		})
+	}
+}
+
+func BenchmarkPQSigning(b *testing.B) {
+	message := bytes.Repeat([]byte{0x61}, 512)
+	edPublic, edPrivate, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		b.Fatal(err)
+	}
+	edSignature := ed25519.Sign(edPrivate, message)
+
+	b.Run("Ed25519/sign", func(b *testing.B) {
+		for b.Loop() {
+			ed25519.Sign(edPrivate, message)
+		}
+		b.ReportMetric(float64(len(edSignature)), "sig_B")
+	})
+	b.Run("Ed25519/verify", func(b *testing.B) {
+		for b.Loop() {
+			if !ed25519.Verify(edPublic, message, edSignature) {
+				b.Fatal("benchmark Ed25519 signature did not verify")
+			}
+		}
+	})
+	b.Run("SHA512", func(b *testing.B) {
+		for b.Loop() {
+			sha512.Sum512(message)
+		}
+	})
+
+	for _, parameters := range []mldsa.Parameters{mldsa.MLDSA44(), mldsa.MLDSA65(), mldsa.MLDSA87()} {
+		b.Run(parameters.String(), func(b *testing.B) {
+			key, err := mldsa.GenerateKey(parameters)
+			if err != nil {
+				b.Fatal(err)
+			}
+			publicKey := key.PublicKey()
+			signature, err := key.Sign(nil, message, nil)
+			if err != nil {
+				b.Fatal(err)
+			}
+
+			b.Run("generate", func(b *testing.B) {
+				for b.Loop() {
+					if _, err := mldsa.GenerateKey(parameters); err != nil {
+						b.Fatal(err)
+					}
+				}
+				b.ReportMetric(float64(len(key.Bytes())), "seed_B")
+				b.ReportMetric(float64(len(publicKey.Bytes())), "pk_B")
+			})
+			b.Run("sign", func(b *testing.B) {
+				for b.Loop() {
+					if _, err := key.Sign(nil, message, nil); err != nil {
+						b.Fatal(err)
+					}
+				}
+				b.ReportMetric(float64(len(signature)), "sig_B")
+			})
+			b.Run("verify", func(b *testing.B) {
+				for b.Loop() {
+					if err := mldsa.Verify(publicKey, message, signature, nil); err != nil {
+						b.Fatal(err)
+					}
+				}
+			})
+		})
+	}
+}
+
+// BenchmarkPQLegacyRotation estimates the cryptographic and JSON work of
+// re-encrypting one existing environment, including replacement access grants.
+func BenchmarkPQLegacyRotation(b *testing.B) {
+	for _, workload := range []struct {
+		values  int
+		devices int
+	}{
+		{values: 100, devices: 10},
+		{values: 1000, devices: 50},
+	} {
+		b.Run(fmt.Sprintf("%dValues-%dDevices", workload.values, workload.devices), func(b *testing.B) {
+			identity, device, err := NewDeviceIdentity(benchmarkProject, "owner", "benchmark")
+			if err != nil {
+				b.Fatal(err)
+			}
+			const environment = "development"
+			key, _, envKey, err := NewEnvironmentKey(benchmarkProject, environment, identity, device)
+			if err != nil {
+				b.Fatal(err)
+			}
+			devices := make([]domain.DeviceRecord, workload.devices)
+			devices[0] = device
+			for index := 1; index < len(devices); index++ {
+				_, devices[index], err = NewDeviceIdentity(benchmarkProject, fmt.Sprintf("device-%d", index), "benchmark")
+				if err != nil {
+					b.Fatal(err)
+				}
+			}
+			values := make([]domain.SecretBody, workload.values)
+			for index := range values {
+				values[index], err = BuildSecret(BuildSecretInput{
+					ProjectID:            benchmarkProject,
+					Environment:          environment,
+					Key:                  fmt.Sprintf("PUBLIC_BENCHMARK_VALUE_%d", index),
+					Plaintext:            string(bytes.Repeat([]byte{0x79}, 64)),
+					EnvironmentKey:       envKey,
+					EnvironmentKeyRecord: key,
+					Identity:             identity,
+				})
+				if err != nil {
+					b.Fatal(err)
+				}
+			}
+			var encodedBytes int
+			for b.Loop() {
+				nextRecord, nextKey, nextDEK, err := RotateEnvironmentKey(benchmarkProject, environment, identity, key)
+				if err != nil {
+					b.Fatal(err)
+				}
+				encodedKey, err := json.Marshal(nextRecord)
+				if err != nil {
+					b.Fatal(err)
+				}
+				encodedBytes = len(encodedKey)
+				for _, recipient := range devices {
+					grant, err := NewAccessGrant(benchmarkProject, environment, identity, recipient, nextDEK, nextRecord)
+					if err != nil {
+						b.Fatal(err)
+					}
+					encoded, err := json.Marshal(grant)
+					if err != nil {
+						b.Fatal(err)
+					}
+					encodedBytes += len(encoded)
+				}
+				for _, record := range values {
+					value, err := DecryptSecret(record, envKey)
+					if err != nil {
+						b.Fatal(err)
+					}
+					next, err := BuildSecret(BuildSecretInput{
+						ProjectID:            benchmarkProject,
+						Environment:          environment,
+						Key:                  record.Name,
+						Plaintext:            value,
+						EnvironmentKey:       nextKey,
+						EnvironmentKeyRecord: nextRecord,
+						Identity:             identity,
+					})
+					if err != nil {
+						b.Fatal(err)
+					}
+					encoded, err := json.Marshal(next)
+					if err != nil {
+						b.Fatal(err)
+					}
+					encodedBytes += len(encoded)
+				}
+			}
+			b.ReportMetric(float64(encodedBytes), "json_B")
+		})
+	}
+}
