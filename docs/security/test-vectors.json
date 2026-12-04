@@ -28,6 +28,10 @@
     "masterB64": "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
     "scope": "ghostable/project-fixture/production"
   },
+  "malformedMaterial": {
+    "shortEd25519PublicKeyB64": "JUO5L/EJVRFHatyDadtt3JM2ZaEZeN2hQE7hBmypVQ==",
+    "shortXChaChaNonceB64": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY="
+  },
   "version": "ghostable.security-test-vectors.v1",
   "xchacha20poly1305": {
     "aadB64": "eyJvcmciOiJnaG9zdGFibGUiLCJwcm9qZWN0IjoicHJvamVjdC1maXh0dXJlIiwiZW52IjoicHJvZHVjdGlvbiIsIm5hbWUiOiJBUFBfS0VZIn0=",

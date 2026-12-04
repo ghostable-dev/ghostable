@@ -15,9 +15,9 @@ and signed activity records.
 Ghostable keeps environment management local-first and repository-backed.
 Encrypted value files, public device records, signed policy, signed activity,
 environment keys, and access grants live under `.ghostable/` and are intended to
-be committed to git. Private device keys are stored outside the repository in
-the platform's native secret store when available, or in a restrictive
-file-backed identity store otherwise.
+be committed to git. The CLI stores private device keys outside the repository
+in Windows Credential Manager on Windows or a restricted identity file on
+macOS and Linux.
 
 ## Security Status
 
@@ -26,6 +26,10 @@ a public [security policy](SECURITY.md), a
 [threat model](docs/security/threat-model.md), and stable
 [test vectors](docs/security/test-vectors.md) so developers can inspect the
 claims and reproduce the critical cryptographic checks.
+
+The [cryptographic architecture](docs/security/cryptographic-architecture.md)
+describes the path from a device identity to a decrypted value and the
+requirements for evolving the repository format.
 
 In Ghostable, "zero-knowledge" has a narrow product meaning: plaintext secret
 values are encrypted locally before Ghostable writes repository-backed state.
@@ -438,10 +442,13 @@ understand why an encrypted value changed without exposing the secret.
 Local-only private identity:
 
 ```text
-macOS:      Keychain service dev.ghostable.identity.<project-id>
+macOS:      ~/Library/Application Support/ghostable/identities/<project-id>.json
 Windows:    Credential Manager target dev.ghostable.identity.<project-id>
 Linux/Unix: ${XDG_CONFIG_HOME:-~/.config}/ghostable/identities/<project-id>.json
 ```
+
+On macOS, the CLI can read an existing Keychain identity at service
+`dev.ghostable.identity.<project-id>` when the default identity file is absent.
 
 When `GHOSTABLE_KEYSTORE` is set, private identity material is written to:
 

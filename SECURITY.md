@@ -10,8 +10,9 @@ are encrypted locally before they are written to repository-backed Ghostable
 files. Encrypted value files, public device records, signed policy records,
 signed activity, environment keys, and access grants live under `.ghostable/`
 and are intended to be committed to git. Private device keys are stored outside
-the repository in the platform's native secret store when available, or in a
-restrictive file-backed identity store otherwise.
+the repository. The CLI defaults to Windows Credential Manager on Windows and
+restricted identity files on macOS and Linux. It can also read legacy macOS
+Keychain identities.
 
 ## Security Status
 
@@ -45,6 +46,31 @@ and reviewed.
   authorized devices through per-device encrypted grants.
 - Device records, policy records, access grants, access envelopes, activity
   events, key metadata, and value payloads are signed with Ed25519.
+
+See the [cryptographic architecture](docs/security/cryptographic-architecture.md)
+for the record and key lifecycle.
+
+## Cryptographic Changes
+
+- Secrets-related cryptography belongs in the Go CLI. The CLI must perform it
+  locally, with no hosted cryptographic dependency, and make the same security
+  controls available across license tiers.
+- A new format must authenticate its suite and version and bind records to
+  their project, record type, and applicable environment, device, and key
+  epoch. Unsupported suites and malformed cryptographic material must fail
+  closed. A suite that requires hybrid signatures must verify both components.
+- A migration must keep plaintext secrets and private keys out of Git,
+  migration files, and command output. It must fail safely on interruption and
+  preserve legitimate access across device and automation credential changes.
+  The format must isolate active records from older Ghostable clients, and any
+  authoritative repository admission check must reject legacy or split active
+  state after cutover.
+- Repository history can retain encrypted values and grants even after key
+  rotation. If a value from an earlier commit may become readable and the
+  downstream credential is still valid, replace and revoke that credential at
+  its issuer or rotate the underlying secret itself.
+- Production activation and post-quantum security claims require completed
+  interoperability and recovery tests and independent security review.
 
 ## Operational Expectations
 
